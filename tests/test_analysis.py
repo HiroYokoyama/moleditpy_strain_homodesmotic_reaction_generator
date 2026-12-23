@@ -470,3 +470,23 @@ def test_analyze_five_cpp_coloring():
         r'<span\s+style="color:#8ab4f8;[^>]*>c</span>1'
     )
     assert re.search(pattern, result.equation_html) is not None
+
+
+@pytest.mark.parametrize("suffix", ["txt", "csv"])
+def test_exported_energy_formula_gives_a_positive_ring_strain(tmp_path, suffix):
+    """The target is a reactant, so strain is reactants minus products."""
+    output = tmp_path / f"draft.{suffix}"
+    export_analysis(output, analyze_molecule(Chem.MolFromSmiles("C1CC1")))
+    text = output.read_text(encoding="utf-8")
+    assert "Strain energy = sum(E_reactants) - sum(E_products)" in text
+    assert "Stabilization energy = sum(E_products) - sum(E_reactants)" in text
+
+
+def test_open_isomer_of_an_alkene_reference_is_named():
+    cyclobutene = Chem.MolFromSmiles("C1=CCC1")
+    result = analyze_molecule(cyclobutene)
+    assert "No E or Z isomer is chosen for CC=CC" in result.equation_text
+    assert "No E or Z isomer is chosen for CC=CC" in result.equation_html
+    chosen = analyze_molecule(cyclobutene, {"Internal-alkene": "C/C=C\\C"})
+    assert "E or Z" not in chosen.equation_text
+    assert "E or Z" not in analyze_molecule(Chem.MolFromSmiles("C1CC1")).equation_text

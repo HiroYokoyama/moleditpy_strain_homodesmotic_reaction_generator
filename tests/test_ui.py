@@ -21,9 +21,12 @@ from strain_homodesmotic_reaction_generator.core import (  # noqa: E402
     BalanceTerm,
     Chem,
     EnvironmentMatch,
+    analyze_molecule,
 )
+from strain_homodesmotic_reaction_generator.data import UserSpecies  # noqa: E402
 from collections import Counter  # noqa: E402
 import dataclasses  # noqa: E402
+import types  # noqa: E402
 
 
 pytestmark = pytest.mark.skipif(Chem is None, reason="RDKit is not available")
@@ -291,7 +294,9 @@ def test_load_reference_uses_host_importer_when_available():
     dialog.load_reference("CCO")
 
     assert ctx._loaded_smiles == ["CCO"]
-    assert any("Loaded reference from SMILES: CCO" in m for m, _t in ctx.status_messages)
+    assert any(
+        "Loaded reference from SMILES: CCO" in m for m, _t in ctx.status_messages
+    )
 
 
 def test_load_reference_shows_information_box_when_unsupported():
@@ -309,9 +314,117 @@ def test_load_reference_shows_information_box_when_unsupported():
     )
 
 
+class _HostContext(_FakeContext):
+    """A context with a host document that can be cleared."""
+
+    def __init__(self, smiles, unsaved_ok=True):
+        super().__init__(Chem.MolFromSmiles(smiles), load_from_smiles=True)
+        data = types.SimpleNamespace(atoms={0: "C"})
+        self.host = types.SimpleNamespace(
+            state_manager=types.SimpleNamespace(data=data),
+            init_manager=types.SimpleNamespace(current_file_path="first.pmeprj"),
+            edit_actions_manager=types.SimpleNamespace(clear_all=self._clear_all),
+        )
+        self.unsaved_ok = unsaved_ok
+
+    def get_main_window(self):
+        return self.host
+
+    def _clear_all(self):
+        if not self.unsaved_ok:
+            return False
+        self.host.state_manager.data.atoms = {}
+        self.host.init_manager.current_file_path = None
+        self._molecule = None
+        ui.reset_session_state()
+        return True
+
+
+@pytest.fixture
+def ask():
+    """Set the answer of the next question box; returns the asked texts."""
+    import PySide6.QtWidgets as qtw
+
+    box = qtw.QMessageBox
+    box.question_calls.clear()
+
+    def answer(name):
+        box.question_answer = name
+        return box.question_calls
+
+    yield answer
+    box.question_answer = "Yes"
+    ui.reset_session_state()
+
+
+def test_load_reference_replaces_the_open_molecule_and_keeps_the_entries(ask):
+    asked = ask("Yes")
+    ctx = _HostContext("C1CC1")
+    dialog = ui.HomodesmoticAnalyzerDialog(ctx)
+    dialog.apply_new_entry(("species", UserSpecies("CCCCCC", "hexane")))
+    dialog.load_reference("CCO")
+    assert len(asked) == 1
+    assert not ctx.host.state_manager.data.atoms
+    assert ctx._loaded_smiles == ["CCO"]
+    assert [s.smiles for s in dialog.user_species] == ["CCCCCC"]
+    assert [s.smiles for s in ui._session["user_species"]] == ["CCCCCC"]
+
+
+@pytest.mark.parametrize(
+    "answer, unsaved_ok, loaded",
+    [("No", True, ["CCO"]), ("Cancel", True, []), ("Yes", False, [])],
+)
+def test_load_reference_can_add_or_be_cancelled(ask, answer, unsaved_ok, loaded):
+    ask(answer)
+    ctx = _HostContext("C1CC1", unsaved_ok)
+    dialog = ui.HomodesmoticAnalyzerDialog(ctx)
+    dialog.load_reference("CCO")
+    assert ctx._loaded_smiles == loaded
+    assert ctx.host.state_manager.data.atoms
+
+
+def test_changing_only_the_side_of_a_species_is_pending():
+    ctx = _FakeContext(molecule=Chem.MolFromSmiles("C1CC1"))
+    dialog = ui.HomodesmoticAnalyzerDialog(ctx)
+    left = UserSpecies("CCC", "", True, "left")
+    dialog.last_result = dataclasses.replace(dialog.last_result, user_species=(left,))
+    dialog.user_species = [left]
+    assert dialog._pending_changes() == 0
+    dialog.user_species = [UserSpecies("CCC", "", True, "right")]
+    assert dialog._pending_changes() == 1
+
+
 # ---------------------------------------------------------------------------
 # export_analysis
 # ---------------------------------------------------------------------------
+
+
+def test_an_old_analysis_is_exported_only_after_a_question(ask, tmp_path):
+    import PySide6.QtWidgets as qtw
+
+    out_file = tmp_path / "draft.txt"
+    qtw.QFileDialog._next_return = (str(out_file), "Text Files (*.txt)")
+    ctx = _HostContext("C1CC1")
+    dialog = ui.HomodesmoticAnalyzerDialog(ctx)
+    dialog.last_result = analyze_molecule(ctx.current_molecule)
+
+    asked = ask("No")
+    ctx.host.init_manager.current_file_path = "renamed.pmeprj"
+    dialog.export_analysis()
+    assert not asked
+    assert "File: renamed.pmeprj" in out_file.read_text(encoding="utf-8")
+    out_file.unlink()
+
+    ctx._molecule = Chem.MolFromSmiles("CCO")
+    ctx.host.init_manager.current_file_path = "second.pmeprj"
+    dialog.export_analysis()
+    assert len(asked) == 1 and not out_file.exists()
+    dialog.test_equation()
+    assert len(asked) == 2
+
+    ask("Yes")
+    dialog.export_analysis()
+    assert "File: first.pmeprj" in out_file.read_text(encoding="utf-8")
 
 
 def test_export_analysis_returns_early_when_no_path_chosen():
@@ -338,9 +451,7 @@ def test_export_analysis_success_writes_file(tmp_path):
     dialog.export_analysis()
 
     assert out_file.exists()
-    assert any(
-        f"Analysis exported to {out_file}" in m for m, _t in ctx.status_messages
-    )
+    assert any(f"Analysis exported to {out_file}" in m for m, _t in ctx.status_messages)
 
 
 def test_export_analysis_failure_shows_message_box(tmp_path, monkeypatch):
