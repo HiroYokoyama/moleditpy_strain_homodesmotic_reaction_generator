@@ -109,6 +109,23 @@ SELF_CHECK_NOTE = (
 )
 
 
+#: Reaction classes follow S. E. Wheeler, K. N. Houk, P. v. R. Schleyer and
+#: W. D. Allen, J. Am. Chem. Soc. 2009, 131, 2547 (RC2 to RC5).
+CLASS_RULE_NOTE = (
+    "Atoms must balance for any reaction; the numbers of sp3, sp2 and sp carbons and "
+    "of carbons with 0, 1, 2 and 3 hydrogens as well for a hypohomodesmotic one; "
+    "groups and the C-C bonds by hybridization (Csp3-Csp3, Csp3-Csp2, Csp2-Csp2, ...) "
+    "as well for a homodesmotic one; all bond types as well for a hyperhomodesmotic one."
+)
+
+#: Added to a report whose energy may not be a strain energy alone.
+HYPOHOMODESMOTIC_NOTE = (
+    "This is not a homodesmotic reaction: the C-C bonds by hybridization (Csp3-Csp3, "
+    "Csp3-Csp2, Csp2-Csp2, ...) or the groups are not conserved, so the energy can "
+    "also contain a change in conjugation or hyperconjugation."
+)
+
+
 def _require_rdkit() -> None:
     if Chem is None:
         raise RuntimeError("RDKit is not available.")
@@ -317,6 +334,42 @@ def bond_counts_helper(mol: Any) -> Counter[str]:
     return counts
 
 
+def carbon_bond_counts(mol: Any) -> Counter[str]:
+    """C-C bonds by bond order and the hybridization of both carbons.
+
+    These are the bond types a homodesmotic reaction conserves (Csp3-Csp3,
+    Csp3-Csp2, Csp2-Csp2, ...). Bonds to other elements need no entry: the group
+    descriptors already hold the state of the carbon at their other end.
+    """
+    counts: Counter[str] = Counter()
+    for bond in mol.GetBonds():
+        atoms = (bond.GetBeginAtom(), bond.GetEndAtom())
+        if any(atom.GetAtomicNum() != 6 for atom in atoms):
+            continue
+        ends = sorted(str(atom.GetHybridization()).lower() for atom in atoms)
+        counts[f"C{ends[0]}{_bond_symbol(bond)}C{ends[1]}"] += 1
+    return counts
+
+
+def _carbon_state_counts(mol: Any) -> Counter[str]:
+    """Carbons by hybridization and, separately, by number of hydrogens."""
+    counts: Counter[str] = Counter()
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 6:
+            counts[str(atom.GetHybridization()).lower()] += 1
+            counts[f"H{atom.GetTotalNumHs(includeNeighbors=True)}"] += 1
+    return counts
+
+
+def _side_total(mols: Sequence[tuple[Any, int]], count_of: Any) -> Counter[str]:
+    """Sum of *count_of(molecule)* over one side, weighted by the coefficients."""
+    total: Counter[str] = Counter()
+    for mol, count in mols:
+        for key, number in count_of(mol).items():
+            total[key] += number * count
+    return total
+
+
 def classify_reaction_type(
     target_smiles: str,
     left_balance_terms: tuple[BalanceTerm, ...],
@@ -408,7 +461,8 @@ def classify_sides(
     if lhs_hyb_bonds == rhs_hyb_bonds:
         return "Hyperhomodesmotic"
 
-    # 3. Homodesmotic check (LHS groups == RHS groups)
+    # 3. Groups: with the C-C bond types below they make a reaction homodesmotic,
+    # without them only hypohomodesmotic.
     lhs_groups: Counter[str] = Counter()
     for mol, count in lhs_mols:
         for group, grp_count in count_groups(Chem.RemoveHs(mol)).items():
@@ -432,7 +486,18 @@ def classify_sides(
 
     if lhs_simple_bonds == rhs_simple_bonds:
         if lhs_groups == rhs_groups:
-            return "Homodesmotic"
+            if _side_total(lhs_mols, carbon_bond_counts) == _side_total(
+                rhs_mols, carbon_bond_counts
+            ):
+                return "Homodesmotic"
+            return "Hypohomodesmotic"
+        # The paper asks for less than equal groups here: equal numbers of sp3, sp2
+        # and sp carbons, and of carbons with 0, 1, 2 and 3 hydrogens. It defines
+        # that for hydrocarbons only.
+        if set(lhs_atoms) <= {"C", "H"} and _side_total(
+            lhs_mols, _carbon_state_counts
+        ) == _side_total(rhs_mols, _carbon_state_counts):
+            return "Hypohomodesmotic"
         return "Isodesmic"
 
     return "Elemental Balance"
@@ -1600,6 +1665,11 @@ def build_equation_text(
     rhs = " + ".join(rhs_parts)
     is_hyper = reaction_type == "Hyperhomodesmotic"
     hyper_status = "Satisfied" if is_hyper else "Not satisfied"
+    hypo_text = (
+        f"Note: {HYPOHOMODESMOTIC_NOTE}\n"
+        if reaction_type == "Hypohomodesmotic"
+        else ""
+    )
     bond_status_lines = []
     for btype in sorted(set(lhs_bonds) | set(rhs_bonds)):
         l_c = lhs_bonds[btype]
@@ -1635,6 +1705,7 @@ def build_equation_text(
         f"User-specified input:\n{user_input_text}\n\n"
         f"Reaction type: {reaction_type}\n"
         f"Hyperhomodesmotic condition: {hyper_status}\n"
+        f"{hypo_text}"
         f"Bond-type conservation status:\n{bond_status_text}\n\n"
         f"Target atom count: {format_counter(target_atoms)}\n"
         f"Reference-side atom count: {format_counter(reference_atoms)}\n"
@@ -1853,11 +1924,19 @@ def get_reaction_type_color(rtype: str) -> str:
         return "#81c995"  # Vibrant light green
     elif rtype == "Homodesmotic":
         return "#8ab4f8"  # Sky blue
+    elif rtype == "Hypohomodesmotic":
+        return "#78d9ec"  # Cyan
     elif rtype == "Isodesmic":
         return "#fde293"  # Yellow
     elif rtype == "Elemental Balance":
         return "#c58af9"  # Purple
     return "#f28b82"  # Red / pink for Unbalanced
+
+
+def _hypohomodesmotic_note_html(rtype: str) -> str:
+    if rtype != "Hypohomodesmotic":
+        return ""
+    return f'<p style="color:#fde293;">{html.escape(HYPOHOMODESMOTIC_NOTE)}</p>'
 
 
 def build_equation_html(
@@ -2008,6 +2087,7 @@ def build_equation_html(
         f"User-specified input:</span>{user_input_html}</div>"
         f'<p><span style="color:#9aa0a6;">Reaction Type:</span> '
         f'<span style="color:{get_reaction_type_color(reaction_type)}; font-weight:bold;">{reaction_type}</span></p>'
+        f"{_hypohomodesmotic_note_html(reaction_type)}"
         f'<p><span style="color:#9aa0a6;">Hyperhomodesmotic condition:</span> {hyper_status_html}</p>'
         f'<div style="margin-bottom:12px;"><span style="color:#9aa0a6;">Bond-type conservation status:</span>{bond_status_list_html}</div>'
         f'<p><span style="color:#9aa0a6;">Target atom count:</span> '
@@ -2305,9 +2385,12 @@ def build_equation_check_text(check: EquationCheck) -> str:
         f"{verdict('Bond types', check.bond_delta)}\n\n"
         f"Left-side bond counts: {format_counter(check.lhs_bonds)}\n"
         f"Right-side bond counts: {format_counter(check.rhs_bonds)}\n\n"
-        "Deltas are right minus left. Atoms must balance for any reaction; "
-        "groups as well for a homodesmotic one; bond types as well for a "
-        f"hyperhomodesmotic one.\n\n{SELF_CHECK_NOTE}"
+        + (
+            f"{HYPOHOMODESMOTIC_NOTE}\n\n"
+            if check.reaction_type == "Hypohomodesmotic"
+            else ""
+        )
+        + f"Deltas are right minus left. {CLASS_RULE_NOTE}\n\n{SELF_CHECK_NOTE}"
     )
 
 
@@ -2366,6 +2449,7 @@ def build_equation_check_html(check: EquationCheck) -> str:
         f'<p><span style="color:#9aa0a6;">Reaction Type:</span> '
         f'<span style="color:{get_reaction_type_color(check.reaction_type)}; '
         f'font-weight:bold;">{html.escape(check.reaction_type)}</span></p>'
+        f"{_hypohomodesmotic_note_html(check.reaction_type)}"
         '<ul style="margin:4px 0 12px 16px; padding:0; list-style-type:disc;">'
         + row("Atoms", check.atom_delta)
         + (
@@ -2382,8 +2466,7 @@ def build_equation_check_html(check: EquationCheck) -> str:
         f'<p><span style="color:#9aa0a6;">Right-side bond counts:</span> '
         f"{_html_counter(check.rhs_bonds, '#e8eaed', 'Right-side bond')}</p>"
         '<p style="color:#9aa0a6; font-size:12px;">Deltas are right minus left. '
-        "Atoms must balance for any reaction; groups as well for a homodesmotic "
-        "one; bond types as well for a hyperhomodesmotic one.</p>"
+        f"{html.escape(CLASS_RULE_NOTE)}</p>"
         f'<p style="color:#fde293; font-size:12px;">{html.escape(SELF_CHECK_NOTE)}</p>'
         "</div>"
     )

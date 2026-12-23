@@ -75,6 +75,8 @@ HTML export preserves the dialog color coding:
 
 Reports quote your SMILES exactly as typed, in a **User-specified input** section, alongside anything the analysis could not honour: a required species no balance could use, or a reference the solver had to cancel against itself.
 
+The reaction classes follow Wheeler et al. [1]. A homodesmotic reaction conserves the C-C bonds by hybridization (Csp3-Csp3, Csp3-Csp2, Csp2-Csp2, ...) as well as the carbon groups. When only the groups match, as for conjugated targets whose references are not conjugated, the class is **Hypohomodesmotic**, and the energy also contains the lost conjugation. The paper defines the classes for hydrocarbons; for other molecules the plugin asks for the same C-C bond types and for equal groups, heteroatom neighbours included.
+
 The generated equation is a draft. The atom-balance summary shows which atoms were balanced automatically and which atoms still need additional balancing species before using quantum-chemical energies.
 
 ## Development Check
