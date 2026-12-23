@@ -13,6 +13,7 @@ Uses real-ish stand-in classes (not bare ``MagicMock``) for anything that
 behave like the real PySide6 signal-slot mechanism synchronously.
 """
 
+import enum
 import inspect
 import sys
 import types
@@ -444,14 +445,27 @@ def _install_qt_stubs():
         def setStyleSheet(self, style):
             pass
 
+    class _QMessageBoxButtons(enum.Flag):
+        Yes = enum.auto()
+        No = enum.auto()
+        Cancel = enum.auto()
+
     class _QMessageBox:
         critical_calls = []
         information_calls = []
         warning_calls = []
+        question_calls = []
+        question_answer = "Yes"
+        StandardButton = _QMessageBoxButtons
 
         @staticmethod
         def critical(parent, title, text, *args, **kwargs):
             _QMessageBox.critical_calls.append((parent, title, text))
+
+        @staticmethod
+        def question(parent, title, text, *args, **kwargs):
+            _QMessageBox.question_calls.append((parent, title, text))
+            return _QMessageBoxButtons[_QMessageBox.question_answer]
 
         @staticmethod
         def information(parent, title, text, *args, **kwargs):

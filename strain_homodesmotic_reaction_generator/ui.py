@@ -263,6 +263,35 @@ def _push_session_to_dialog() -> None:
     dialog._stage()
 
 
+def _clear_document(context: Any) -> bool:
+    """Empty the document through the host; False when the user cancelled.
+
+    The host's reset would also drop the entries typed here. They belong to the
+    equation that the loaded reference is part of, so they are put back.
+    """
+    kept = {name: type(value)(value) for name, value in _session.items()}
+    if not context.get_main_window().edit_actions_manager.clear_all():
+        return False
+    _session.update(kept)
+    _push_session_to_dialog()
+    return True
+
+
+def _has_document(context: Any) -> bool:
+    """True when the host holds a molecule that a loaded species would join."""
+    state = getattr(context.get_main_window(), "state_manager", None)
+    if state is None:
+        return False
+    return bool(state.data.atoms) or _current_molecule(context) is not None
+
+
+def _molecule_smiles(mol: Any) -> str:
+    """The SMILES analyze_molecule stores for *mol*."""
+    if mol is None or mol.GetNumAtoms() == 0:
+        return ""
+    return Chem.MolToSmiles(Chem.RemoveHs(mol), isomericSmiles=True)
+
+
 def _default_reference(environment: str) -> str:
     """The built-in reference molecule for an environment, "" if unknown."""
     for rule in ENVIRONMENTS:
@@ -586,6 +615,8 @@ if QDialog is not None:
             super().__init__(parent=context.get_main_window())
             self.context = context
             self.last_result = _empty_result()
+            self._result_file = None
+            self._analyzed_file = None
             self.reference_overrides = dict(_session["reference_overrides"])
             self.user_species = list(_session["user_species"])
             self.excluded = list(_session["excluded"])
@@ -788,9 +819,7 @@ if QDialog is not None:
             else:
                 species = entry[1]
                 key = canonical_smiles(species.smiles)
-                self.excluded = [
-                    s for s in self.excluded if canonical_smiles(s) != key
-                ]
+                self.excluded = [s for s in self.excluded if canonical_smiles(s) != key]
                 self.user_species = [
                     existing
                     for existing in self.user_species
@@ -828,7 +857,7 @@ if QDialog is not None:
             }
 
             def key(species: Any) -> tuple:
-                return (species.smiles, species.name, species.required)
+                return (species.smiles, species.name, species.required, species.side)
 
             analyzed = {key(s) for s in self.last_result.user_species}
             current = {key(s) for s in self.user_species}
@@ -887,8 +916,10 @@ if QDialog is not None:
                 return
 
             mol = _current_molecule(self.context)
+            self._analyzed_file = self._file_path()
             if mol is None or mol.GetNumAtoms() == 0:
                 self.last_result = _empty_result()
+                self._result_file = self._analyzed_file
                 self._populate_table(self.last_result)
                 self._update_pending()
                 self.equation_box.setHtml(self.last_result.equation_html)
@@ -928,6 +959,7 @@ if QDialog is not None:
         def on_analysis_success(self, result: AnalysisResult) -> None:
             self.analyze_button.setEnabled(True)
             self.last_result = result
+            self._result_file = self._analyzed_file
             self._populate_table(self.last_result)
             self._update_pending()
             self.equation_box.setHtml(self.last_result.equation_html)
@@ -966,7 +998,9 @@ if QDialog is not None:
                     + "; it was left out."
                 )
             if result.solver_failed or result.is_elemental_balance:
-                messages.append("No exact MILP solution was found; this is an unresolved draft.")
+                messages.append(
+                    "No exact MILP solution was found; this is an unresolved draft."
+                )
             self.warning_label.setText("\n".join(f"⚠️ {m}" for m in messages))
             self.warning_label.setVisible(bool(messages))
 
@@ -1291,6 +1325,23 @@ if QDialog is not None:
             self.table.setCellWidget(row, _COL_ACTION, load_button)
 
         def load_reference(self, smiles: str) -> None:
+            if hasattr(self.context, "load_from_smiles") and _has_document(
+                self.context
+            ):
+                buttons = QMessageBox.StandardButton
+                answer = QMessageBox.question(
+                    self,
+                    "Load Species",
+                    f"Replace the open molecule with {smiles}?\n\n"
+                    "Yes: close the open molecule and load only this species.\n"
+                    "No: add the species beside the open molecule.",
+                    buttons.Yes | buttons.No | buttons.Cancel,
+                    buttons.Yes,
+                )
+                if answer == buttons.Cancel:
+                    return
+                if answer == buttons.Yes and not _clear_document(self.context):
+                    return
             if _load_smiles_with_host(self.context, smiles):
                 _status(self.context, f"Loaded reference from SMILES: {smiles}", 3000)
                 return
@@ -1340,12 +1391,40 @@ if QDialog is not None:
                 return ""
             return format_equation_sides(left, right)
 
+        def _file_path(self) -> Any:
+            manager = getattr(self.context.get_main_window(), "init_manager", None)
+            return getattr(manager, "current_file_path", None)
+
+        def _result_is_current(self) -> bool:
+            mol = _current_molecule(self.context)
+            return _molecule_smiles(mol) == self.last_result.target_smiles
+
+        def _confirm_old_result(self) -> bool:
+            """Ask before the analysis of a molecule that is no longer open is used."""
+            if self._result_is_current():
+                return True
+            buttons = QMessageBox.StandardButton
+            answer = QMessageBox.question(
+                self,
+                "Other Molecule",
+                "The open molecule is not the one that was analyzed "
+                f"({self.last_result.target_smiles or 'none'}). Press Analyze to "
+                "update the equation.\n\nContinue with the old analysis?",
+                buttons.Yes | buttons.No,
+                buttons.No,
+            )
+            return answer == buttons.Yes
+
         def test_equation(self) -> None:
+            if not self._confirm_old_result():
+                return
             dialog = TestEquationDialog(self, self.current_equation_text())
             dialog.exec()
             dialog.deleteLater()
 
         def export_analysis(self) -> None:
+            if not self._confirm_old_result():
+                return
             path, _ = QFileDialog.getSaveFileName(
                 self,
                 "Export Homodesmotic Reaction Draft",
@@ -1356,17 +1435,10 @@ if QDialog is not None:
                 return
 
             try:
-                main_window = (
-                    self.context.get_main_window()
-                    if hasattr(self.context, "get_main_window")
-                    else None
-                )
-                current_file_path = (
-                    getattr(main_window.init_manager, "current_file_path", None)
-                    if hasattr(main_window, "init_manager")
-                    else None
-                )
-                export_analysis(path, self.last_result, current_file_path)
+                file_path = self._result_file
+                if self._result_is_current():
+                    file_path = self._file_path()  # it may have been saved since
+                export_analysis(path, self.last_result, file_path)
             except OSError as exc:
                 QMessageBox.critical(self, "Export Failed", str(exc))
                 _status(self.context, f"Export failed: {exc}", 5000)

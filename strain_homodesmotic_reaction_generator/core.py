@@ -405,7 +405,9 @@ def classify_sides(
             if count == 0:
                 continue
             if count < 0 or int(count) != count or not smiles:
-                raise ValueError("Reaction coefficients must be nonnegative integers and species must be readable.")
+                raise ValueError(
+                    "Reaction coefficients must be nonnegative integers and species must be readable."
+                )
             mol = Chem.MolFromSmiles(smiles)
             if mol is None or mol.GetNumAtoms() == 0:
                 raise ValueError("Cannot read reaction species as a molecule.")
@@ -667,9 +669,7 @@ def analyze_molecule(
     # otherwise drags in unrelated species to avoid an honest answer.
     reference_side = tuple(term.smiles for term in rhs_terms)
     target_canonical = canonical_smiles(target_smiles)
-    if any(
-        canonical_smiles(smiles) == target_canonical for smiles in reference_side
-    ):
+    if any(canonical_smiles(smiles) == target_canonical for smiles in reference_side):
         reference_side = ()
     # An exclusion that leaves nothing balanceable is dropped rather than
     # failing the run, the same way an impossible requirement is.
@@ -685,7 +685,10 @@ def analyze_molecule(
                 required_sides,
                 target_smiles,
                 tuple(target_atoms),
-                sum(term.count * _side_net_charge([(1, term.smiles)]) for term in rhs_terms)
+                sum(
+                    term.count * _side_net_charge([(1, term.smiles)])
+                    for term in rhs_terms
+                )
                 - sum(atom.GetFormalCharge() for atom in mol.GetAtoms()),
             )
         )
@@ -1494,7 +1497,9 @@ def _solve_with_required(
         return None
     for constraint in all_constraints:
         actual = constraint.A @ rounded
-        if np.any(actual < constraint.lb - 1e-7) or np.any(actual > constraint.ub + 1e-7):
+        if np.any(actual < constraint.lb - 1e-7) or np.any(
+            actual > constraint.ub + 1e-7
+        ):
             return None
     return res
 
@@ -1622,6 +1627,29 @@ def format_counter(values: Counter[str]) -> str:
     return ", ".join(f"{element}: {values[element]}" for element in sorted(values))
 
 
+def _isomer_note(terms: Iterable[ReferenceTerm | BalanceTerm]) -> str:
+    """Which species of the equation leave E or Z open, or "" when none does."""
+    names = []
+    for term in terms:
+        mol = Chem.MolFromSmiles(term.smiles) if term.count > 0 else None
+        if mol is None or term.smiles in names:
+            continue
+        if any(
+            info.type == Chem.StereoType.Bond_Double
+            and info.specified == Chem.StereoSpecified.Unspecified
+            for info in Chem.FindPotentialStereo(mol)
+        ):
+            names.append(term.smiles)
+    if not names:
+        return ""
+    return (
+        f"No E or Z isomer is chosen for {', '.join(names)}. The isomers differ in "
+        "energy (about 1 kcal/mol for 2-butene, times the coefficient). For a cis "
+        "double bond in a small ring use the Z isomer: enter it, for example "
+        "C/C=C\\C, as the reference molecule."
+    )
+
+
 def build_equation_text(
     target_smiles: str,
     target_atoms: Counter[str],
@@ -1644,6 +1672,7 @@ def build_equation_text(
         lhs_bonds = Counter()
     if rhs_bonds is None:
         rhs_bonds = Counter()
+    isomer_note = _isomer_note((*rhs_terms, *left_balance_terms, *right_balance_terms))
     left_balance = format_terms(left_balance_terms)
     right_balance = format_terms(right_balance_terms)
     unresolved_left = format_counter(unresolved_left_atoms)
@@ -1720,12 +1749,14 @@ def build_equation_text(
         f"Unresolved right-side atoms: {unresolved_right}\n\n"
         "Energy expression template\n"
         "--------------------------\n"
-        "Strain or stabilization energy can be estimated from a balanced reaction:\n"
-        "SE = sum(E_products) - sum(E_reactants)\n\n"
+        "The target is on the reactant side of the balanced reaction:\n"
+        "Strain energy = sum(E_reactants) - sum(E_products)\n"
+        "Stabilization energy = sum(E_products) - sum(E_reactants)\n\n"
         "Notes\n"
         "-----\n"
         f"{SELF_CHECK_NOTE}\n\n"
-        "This tool detects predefined local environments and proposes reference "
+        + (f"{isomer_note}\n\n" if isomer_note else "")
+        + "This tool detects predefined local environments and proposes reference "
         "molecules. Simple balancing species are added automatically when the "
         "atom-count difference can be represented by the built-in molecule library.\n\n"
         "Common balancing species and reference molecules appearing on both sides "
@@ -1967,6 +1998,7 @@ def build_equation_html(
       - Purple: RHS balance species
       - Red: Unresolved species/atoms
     """
+    isomer_note = _isomer_note((*rhs_terms, *left_balance_terms, *right_balance_terms))
     target_color = "#8ab4f8"
     reference_color = "#8ab4f8"
     balance_core_color = "#fde293"
@@ -2117,7 +2149,13 @@ def build_equation_html(
         '<p style="color:#9aa0a6; font-size:12px; margin-top:8px;">'
         "Note: Common balancing species and reference molecules appearing on both sides "
         "of the equation have been algebraically cancelled to prevent redundant reference calculations.</p>"
-        f'<p style="color:#fde293; font-size:12px; margin-top:8px;">'
+        + (
+            f'<p style="color:#fde293; font-size:12px; margin-top:8px;">'
+            f"{html.escape(isomer_note)}</p>"
+            if isomer_note
+            else ""
+        )
+        + f'<p style="color:#fde293; font-size:12px; margin-top:8px;">'
         f"{html.escape(SELF_CHECK_NOTE)}</p>"
         "</div>"
     )
