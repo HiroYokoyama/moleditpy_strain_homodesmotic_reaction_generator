@@ -285,12 +285,28 @@ def _total(side, counter) -> Counter:
     return total
 
 
+def _carbon_bonds(smiles) -> Counter:
+    """C-C bonds by order and hybridization, counted without the plugin's helper."""
+    return Counter(
+        (
+            str(bond.GetBondType()),
+            *sorted(
+                str(atom.GetHybridization())
+                for atom in (bond.GetBeginAtom(), bond.GetEndAtom())
+            ),
+        )
+        for bond in Chem.MolFromSmiles(smiles).GetBonds()
+        if bond.GetBeginAtom().GetSymbol() == bond.GetEndAtom().GetSymbol() == "C"
+    )
+
+
 def _conserved(result) -> dict:
     left, right = _sides(result)
     return {
         "atoms": _total(left, _atoms) == _total(right, _atoms),
         "groups": _total(left, _groups) == _total(right, _groups),
         "bonds": _total(left, _bonds) == _total(right, _bonds),
+        "carbon bonds": _total(left, _carbon_bonds) == _total(right, _carbon_bonds),
     }
 
 
@@ -312,6 +328,7 @@ def test_the_analysis_completes_and_says_something(name):
     assert result.reaction_type in {
         "Hyperhomodesmotic",
         "Homodesmotic",
+        "Hypohomodesmotic",
         "Isodesmic",
         "Elemental Balance",
         "Unbalanced",
@@ -346,6 +363,7 @@ def test_a_homodesmotic_verdict_conserves_the_groups(name):
     conserved = _conserved(result)
     assert conserved["atoms"]
     assert conserved["groups"], result.equation_text.splitlines()[3]
+    assert conserved["carbon bonds"], result.equation_text.splitlines()[3]
 
 
 @pytest.mark.parametrize("name", NAMES)
