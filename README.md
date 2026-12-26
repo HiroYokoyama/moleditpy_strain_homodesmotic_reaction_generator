@@ -32,12 +32,12 @@ Repo: [https://github.com/HiroYokoyama/moleditpy_strain_homodesmotic_reaction_ge
 
 ## Install
 
-Download from MoleditPy [Plugin Explorer](https://hiroyokoyama.github.io/moleditpy-plugins/explorer/?n=Strain+Homodesmotic+Reaction+Generator). Copy `strain_homodesmotic_reaction_generator` folder into your MoleditPy user plugins directory (e.g. `~/.moleditpy/plugins/`). The plugin registers itself in the Analysis menu as **Strain Homodesmotic Reaction Generator**.
+Download from MoleditPy [Plugin Explorer](https://hiroyokoyama.github.io/moleditpy-plugins/explorer/?n=Strain+Homodesmotic+Reaction+Generator). Copy `strain_homodesmotic_reaction_generator` folder into your MoleditPy user plugins directory (e.g. `~/.moleditpy/plugins/`). The plugin adds **Homodesmotic Reaction (Strain Homodesmotic Reaction Generator)** to the Analysis menu.
 
 ## Usage
 
 1. Open or draw a molecule in MoleditPy.
-2. Choose **Analysis > Strain Homodesmotic Reaction Generator**.
+2. Choose **Analysis > Homodesmotic Reaction (Strain Homodesmotic Reaction Generator)**.
 3. Click **Analyze**.
 4. Review the detected environments, automatically generated balancing species, and any unresolved atom-balance entries.
 5. To use different molecules, press **Add Species...** and pick what to add:
